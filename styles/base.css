@@ -666,3 +666,39 @@ flowbox button {
 keyboard_box {
     padding: 0 20em;
 }
+
+/* ACE Panel Styles */
+.ace-gate-status-empty {
+    color: #808080;
+}
+
+.ace-gate-status-ready {
+    color: @color3;
+}
+
+.ace-gate-status-loading {
+    color: @color4;
+}
+
+.ace-gate-status-error {
+    color: @error;
+}
+
+.ace-temp-select-btn,
+.ace-material-select-btn {
+    min-height: 2.5em;
+}
+
+.ace-device-item {
+    padding: 0.5em;
+    margin: 0.2em;
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+}
+
+.ace-device-connected {
+    border-left: 3px solid @color3;
+}
+
+.ace-device-disconnected {
+    border-left: 3px solid @error;
+}

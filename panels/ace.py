@@ -43,6 +43,9 @@ class Panel(ScreenPanel):
         ace = self._printer.get_stat("ace")
         if ace:
             self.ace_data.update(ace)
+            # Initialize feed assist state from actual status
+            if 'feed_assist_index' in ace and ace['feed_assist_index'] != -1:
+                self.feed_assist_active = True
 
         self.labels = {}
         self.slot_widgets = {}
@@ -53,9 +56,12 @@ class Panel(ScreenPanel):
         # Create main layout
         self.main_grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=False, row_spacing=5)
 
-        # Create filament slots in 1x4 horizontal layout (at the top)
-        # Tap to show Select/Edit options
-        self.main_grid.attach(self.create_slots_panel(), 0, 0, 4, 1)
+        # Track current slot page for multi-device support
+        self.slot_page = 0
+
+        # Create filament slots (supports dynamic gate count with pagination)
+        self.labels['slots_panel_container'] = self.create_slots_panel()
+        self.main_grid.attach(self.labels['slots_panel_container'], 0, 0, 4, 1)
 
         # Create filament path visualization
         self.main_grid.attach(self.create_status_panel(), 0, 1, 4, 1)
@@ -74,9 +80,14 @@ class Panel(ScreenPanel):
         self.labels['dryer_menu'] = self.create_dryer_panel()
         self.labels['advanced_menu'] = self.create_advanced_panel()
         self.labels['gate_config_menu'] = self.create_gate_config_panel()
+        self.labels['device_scanner_menu'] = self.create_device_scanner_panel()
+        self.labels['device_list_menu'] = self.create_device_list_panel()
 
         # Track which gate is being configured
         self.selected_config_gate = 0
+
+        # Store scan results
+        self.scan_results = None
 
         self.content.add(self.labels['ace_menu'])
 
@@ -281,6 +292,7 @@ class Panel(ScreenPanel):
         if gate_index < len(self.ace_data['gate_material']):
             self.config_material = self.ace_data['gate_material'][gate_index] or "PLA"
             self.config_color = self.ace_data['gate_color'][gate_index] or "FFFFFF"
+            self.config_temp = self.ace_data['gate_temp'][gate_index] if gate_index < len(self.ace_data['gate_temp']) else 230
         # Update visual selection indicators
         if hasattr(self, 'material_buttons'):
             for mat, btn in self.material_buttons.items():
@@ -292,11 +304,20 @@ class Panel(ScreenPanel):
         if hasattr(self, 'color_swatches'):
             for swatch in self.color_swatches.values():
                 swatch.queue_draw()
-        # Update header indicator
+        if hasattr(self, 'temp_buttons'):
+            for temp, btn in self.temp_buttons.items():
+                ctx = btn.get_style_context()
+                if temp == self.config_temp:
+                    ctx.add_class("button_active")
+                else:
+                    ctx.remove_class("button_active")
+        # Update header indicators
         if 'config_indicator_material' in self.labels:
             self.labels['config_indicator_material'].set_markup(f"<b>{self.config_material}</b>")
         if 'config_indicator_color' in self.labels:
             self.labels['config_indicator_color'].queue_draw()
+        if 'config_indicator_temp' in self.labels:
+            self.labels['config_indicator_temp'].set_markup(f"<small>{self.config_temp}°C</small>")
         self.load_menu(widget, 'gate_config', f"Configure Gate {gate_index}")
 
     def update_dryer_status_inline(self):
@@ -534,17 +555,89 @@ class Panel(ScreenPanel):
         return False
 
     def create_slots_panel(self):
-        """Create the 4 filament slot display in 1x4 horizontal layout"""
+        """Create filament slot display - supports 4+ gates with pagination"""
+        num_gates = self.ace_data.get('num_gates', 4)
+
+        # Container for slots and pagination
+        container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+
+        # Create slots box
         slots_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, homogeneous=True, spacing=5)
         slots_box.set_margin_start(5)
         slots_box.set_margin_end(5)
 
-        # Horizontal 1x4 layout like img1
-        for i in range(4):
-            slot_widget = self.create_slot_widget(i)
-            slots_box.pack_start(slot_widget, True, True, 0)
+        if num_gates <= 4:
+            # Simple 1x4 horizontal layout
+            for i in range(num_gates):
+                slot_widget = self.create_slot_widget(i)
+                slots_box.pack_start(slot_widget, True, True, 0)
+        else:
+            # Paginated view for >4 gates
+            # Show 4 gates at a time
+            if not hasattr(self, 'slot_page'):
+                self.slot_page = 0
 
-        return slots_box
+            start_gate = self.slot_page * 4
+            end_gate = min(start_gate + 4, num_gates)
+
+            for i in range(start_gate, end_gate):
+                slot_widget = self.create_slot_widget(i)
+                slots_box.pack_start(slot_widget, True, True, 0)
+
+            # Add pagination controls if needed
+            if num_gates > 4:
+                nav_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+                nav_box.set_halign(Gtk.Align.CENTER)
+
+                prev_btn = self._gtk.Button("arrow-left", "", "color1")
+                prev_btn.connect("clicked", self.prev_slot_page)
+                prev_btn.set_sensitive(self.slot_page > 0)
+
+                page_label = Gtk.Label()
+                total_pages = (num_gates + 3) // 4
+                page_label.set_markup(f"<b>Page {self.slot_page + 1}/{total_pages}</b>")
+                page_label.set_margin_start(10)
+                page_label.set_margin_end(10)
+                self.labels['slot_page_label'] = page_label
+
+                next_btn = self._gtk.Button("arrow-right", "", "color1")
+                next_btn.connect("clicked", self.next_slot_page)
+                next_btn.set_sensitive(self.slot_page < total_pages - 1)
+
+                nav_box.pack_start(prev_btn, False, False, 0)
+                nav_box.pack_start(page_label, False, False, 0)
+                nav_box.pack_start(next_btn, False, False, 0)
+
+                container.pack_start(nav_box, False, False, 5)
+
+        container.pack_start(slots_box, True, True, 0)
+        return container
+
+    def prev_slot_page(self, widget):
+        """Go to previous page of slots"""
+        if hasattr(self, 'slot_page') and self.slot_page > 0:
+            self.slot_page -= 1
+            self.rebuild_slots_panel()
+
+    def next_slot_page(self, widget):
+        """Go to next page of slots"""
+        num_gates = self.ace_data.get('num_gates', 4)
+        total_pages = (num_gates + 3) // 4
+        if hasattr(self, 'slot_page') and self.slot_page < total_pages - 1:
+            self.slot_page += 1
+            self.rebuild_slots_panel()
+
+    def rebuild_slots_panel(self):
+        """Rebuild the slots panel after page change or gate count update"""
+        # Remove old panel
+        for child in self.main_grid.get_children():
+            if child == self.labels.get('slots_panel_container'):
+                self.main_grid.remove(child)
+
+        # Create new panel
+        self.labels['slots_panel_container'] = self.create_slots_panel()
+        self.main_grid.attach(self.labels['slots_panel_container'], 0, 0, 4, 1)
+        self.main_grid.show_all()
 
     def create_slot_widget(self, index):
         """Create a slot widget with normal view and action overlay"""
@@ -581,17 +674,25 @@ class Panel(ScreenPanel):
         normal_box.set_margin_bottom(5)
         normal_box.set_halign(Gtk.Align.CENTER)
 
+        # Status label above spool
+        status = self.ace_data['active_gate'][index]
+        status_label = Gtk.Label()
+        status_label.set_markup(f"<small>{status.capitalize()}</small>")
+        status_label.get_style_context().add_class(f"ace-gate-status-{status}")
+        self.slot_widgets[f'status_{index}'] = status_label
+
         # Spool icon with slot number inside
         spool_area = Gtk.DrawingArea()
         spool_area.set_size_request(70, 70)
         spool_area.connect("draw", self.draw_spool_with_number, index)
         self.slot_widgets[f'color_{index}'] = spool_area
 
-        # Material name below spool
+        # Material name and temp below spool
         material = self.ace_data['gate_material'][index] or "Empty"
+        temp = self.ace_data['gate_temp'][index] if index < len(self.ace_data['gate_temp']) else 230
         material_label = Gtk.Label()
-        material_label.set_markup(f"<b>{material}</b>")
-        material_label.set_max_width_chars(8)
+        material_label.set_markup(f"<b>{material}</b> • <small>{temp}°C</small>")
+        material_label.set_max_width_chars(12)
         material_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.slot_widgets[f'material_{index}'] = material_label
 
@@ -601,6 +702,7 @@ class Panel(ScreenPanel):
         color_bar.connect("draw", self.draw_slot_color_bar, index)
         self.slot_widgets[f'colorbar_{index}'] = color_bar
 
+        normal_box.pack_start(status_label, False, False, 0)
         normal_box.pack_start(spool_area, False, False, 0)
         normal_box.pack_start(material_label, False, False, 0)
         normal_box.pack_start(color_bar, False, False, 0)
@@ -970,10 +1072,86 @@ class Panel(ScreenPanel):
         gate_map_btn.connect("clicked", self.show_gate_config)
         advanced_grid.attach(gate_map_btn, 0, 6, 4, 1)
 
+        # Gate sync section
+        sync_label = Gtk.Label()
+        sync_label.set_markup("<b>Gate Synchronization</b>")
+        advanced_grid.attach(sync_label, 0, 7, 4, 1)
+
+        sync_gate_btn = self._gtk.Button("refresh", _("Sync Selected Gate"), "color3")
+        sync_gate_btn.connect("clicked", self.show_sync_dialog)
+        advanced_grid.attach(sync_gate_btn, 0, 8, 4, 1)
+
+        # Device management section
+        device_label = Gtk.Label()
+        device_label.set_markup("<b>Device Management</b>")
+        advanced_grid.attach(device_label, 0, 9, 4, 1)
+
+        device_scan_btn = self._gtk.Button("refresh", _("Scan Devices"), "color3")
+        device_scan_btn.connect("clicked", self.load_menu, 'device_scanner', _("Device Scanner"))
+        advanced_grid.attach(device_scan_btn, 0, 10, 2, 1)
+
+        device_list_btn = self._gtk.Button("list", _("Device List"), "color1")
+        device_list_btn.connect("clicked", self.load_menu, 'device_list', _("Device List"))
+        advanced_grid.attach(device_list_btn, 2, 10, 2, 1)
+
         return advanced_grid
 
+    def create_device_scanner_panel(self):
+        """Create the device scanner panel"""
+        scanner_grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=False, row_spacing=10, column_spacing=5)
+
+        # Header
+        header_label = Gtk.Label()
+        header_label.set_markup("<big><b>ACE Device Scanner</b></big>")
+        header_label.set_halign(Gtk.Align.START)
+        scanner_grid.attach(header_label, 0, 0, 4, 1)
+
+        # Scan button
+        scan_btn = self._gtk.Button("refresh", _("Scan for Devices"), "color3")
+        scan_btn.connect("clicked", self.scan_for_devices)
+        scanner_grid.attach(scan_btn, 0, 1, 4, 1)
+
+        # Results display area (scrollable)
+        self.labels['scan_results_box'] = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        scroll = self._gtk.ScrolledWindow()
+        scroll.set_min_content_height(300)
+        scroll.add(self.labels['scan_results_box'])
+        scanner_grid.attach(scroll, 0, 2, 4, 1)
+
+        # Apply button (initially hidden/disabled)
+        self.labels['scan_apply_btn'] = self._gtk.Button("complete", _("Apply Configuration"), "color4")
+        self.labels['scan_apply_btn'].connect("clicked", self.apply_device_scan)
+        self.labels['scan_apply_btn'].set_sensitive(False)
+        scanner_grid.attach(self.labels['scan_apply_btn'], 0, 3, 4, 1)
+
+        return scanner_grid
+
+    def create_device_list_panel(self):
+        """Create the device list panel"""
+        list_grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=False, row_spacing=10, column_spacing=5)
+
+        # Header
+        header_label = Gtk.Label()
+        header_label.set_markup("<big><b>ACE Devices</b></big>")
+        header_label.set_halign(Gtk.Align.START)
+        list_grid.attach(header_label, 0, 0, 4, 1)
+
+        # Refresh button
+        refresh_btn = self._gtk.Button("refresh", _("Refresh"), "color3")
+        refresh_btn.connect("clicked", self.refresh_device_list)
+        list_grid.attach(refresh_btn, 0, 1, 4, 1)
+
+        # Device list display (scrollable)
+        self.labels['device_list_box'] = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        scroll = self._gtk.ScrolledWindow()
+        scroll.set_min_content_height(300)
+        scroll.add(self.labels['device_list_box'])
+        list_grid.attach(scroll, 0, 2, 4, 1)
+
+        return list_grid
+
     def create_gate_config_panel(self):
-        """Create the gate configuration panel with material and color selection"""
+        """Create the gate configuration panel with material, color, and temperature selection"""
         config_grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=False, row_spacing=10, column_spacing=5)
 
         # Header with gate title on left and selection indicator on right
@@ -983,13 +1161,17 @@ class Panel(ScreenPanel):
         self.labels['config_gate_header'] = Gtk.Label(halign=Gtk.Align.START, hexpand=True)
         self.labels['config_gate_header'].set_markup("<big><b>Configure Gate 0</b></big>")
 
-        # Selection indicator (right) - shows current material + color
-        indicator_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        # Selection indicator (right) - shows current material + color + temp
+        indicator_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         indicator_box.set_halign(Gtk.Align.END)
 
         # Material label in indicator
         self.labels['config_indicator_material'] = Gtk.Label()
         self.labels['config_indicator_material'].set_markup("<b>PLA</b>")
+
+        # Temperature label in indicator
+        self.labels['config_indicator_temp'] = Gtk.Label()
+        self.labels['config_indicator_temp'].set_markup("<small>230°C</small>")
 
         # Color swatch in indicator (donut style, 2x gate spool icons: 140x140)
         self.labels['config_indicator_color'] = Gtk.DrawingArea()
@@ -997,6 +1179,7 @@ class Panel(ScreenPanel):
         self.labels['config_indicator_color'].connect("draw", self.draw_config_indicator_color)
 
         indicator_box.pack_start(self.labels['config_indicator_material'], False, False, 0)
+        indicator_box.pack_start(self.labels['config_indicator_temp'], False, False, 0)
         indicator_box.pack_start(self.labels['config_indicator_color'], False, False, 0)
 
         header_box.pack_start(self.labels['config_gate_header'], True, True, 0)
@@ -1052,14 +1235,33 @@ class Panel(ScreenPanel):
 
         config_grid.attach(color_grid, 0, 4, 4, 1)
 
+        # Temperature selection
+        temp_label = Gtk.Label(_("Temperature (°C)"))
+        config_grid.attach(temp_label, 0, 5, 4, 1)
+
+        # Temperature preset buttons
+        temp_presets = [200, 210, 220, 230, 240, 250, 260, 270]
+        temp_grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True, row_spacing=5, column_spacing=5)
+        self.temp_buttons = {}
+
+        for j, temp in enumerate(temp_presets):
+            btn = Gtk.Button(label=str(temp))
+            btn.connect("clicked", self.select_config_temp, temp)
+            btn.get_style_context().add_class("ace-temp-select-btn")
+            self.temp_buttons[temp] = btn
+            temp_grid.attach(btn, j % 4, j // 4, 1, 1)
+
+        config_grid.attach(temp_grid, 0, 6, 4, 1)
+
         # Apply button
         apply_btn = self._gtk.Button("complete", _("Apply"), "color3")
         apply_btn.connect("clicked", self.apply_gate_config)
-        config_grid.attach(apply_btn, 0, 5, 4, 1)
+        config_grid.attach(apply_btn, 0, 7, 4, 1)
 
         # Store selected values
         self.config_material = "PLA"
         self.config_color = "FFFFFF"
+        self.config_temp = 230
 
         return config_grid
 
@@ -1181,15 +1383,31 @@ class Panel(ScreenPanel):
             self.labels['config_indicator_color'].queue_draw()
         return True
 
+    def select_config_temp(self, widget, temp):
+        """Select temperature for gate configuration"""
+        self.config_temp = temp
+        logging.info(f"Selected temperature: {temp}")
+        # Update button styling
+        for t, btn in self.temp_buttons.items():
+            ctx = btn.get_style_context()
+            if t == temp:
+                ctx.add_class("button_active")
+            else:
+                ctx.remove_class("button_active")
+        # Update header indicator
+        if 'config_indicator_temp' in self.labels:
+            self.labels['config_indicator_temp'].set_markup(f"<small>{temp}°C</small>")
+
     def apply_gate_config(self, widget):
         """Apply the gate configuration"""
         gate = self.selected_config_gate
         material = self.config_material
         color = self.config_color
+        temp = self.config_temp
 
-        logging.info(f"Applying gate config: Gate={gate}, Material={material}, Color={color}")
+        logging.info(f"Applying gate config: Gate={gate}, Material={material}, Color={color}, Temp={temp}")
         self._screen._ws.klippy.gcode_script(
-            f"ACE_GATE_MAP GATE={gate} COLOR={color} TYPE={material}"
+            f"ACE_GATE_MAP GATE={gate} COLOR={color} TYPE={material} TEMP={temp}"
         )
 
         # Go back to main ACE panel (unload internal menu)
@@ -1239,7 +1457,14 @@ class Panel(ScreenPanel):
             return
 
         ace = data["ace"]
+        old_num_gates = self.ace_data.get('num_gates', 4)
         self.ace_data.update(ace)
+        new_num_gates = self.ace_data.get('num_gates', 4)
+
+        # Check if gate count changed (e.g., after device scan)
+        if 'num_gates' in ace and new_num_gates != old_num_gates:
+            logging.info(f"Gate count changed from {old_num_gates} to {new_num_gates}, rebuilding slots panel")
+            self.rebuild_slots_panel()
 
         # Update temperature, time, and dryer status displays
         if 'temp' in ace or 'dryer_status' in ace:
@@ -1250,8 +1475,29 @@ class Panel(ScreenPanel):
         if 'endless_spool' in ace:
             self.labels['endless_spool'].set_active(ace['endless_spool'])
 
-        # Update slot displays
-        for i in range(4):
+        # Update feed assist state from status
+        if 'feed_assist_index' in ace:
+            # Update local state to match actual status from Klipper
+            was_active = self.feed_assist_active
+            self.feed_assist_active = (ace['feed_assist_index'] != -1 and
+                                      ace['feed_assist_index'] == self.selected_slot)
+
+            # Update feed assist switch if it exists
+            if 'feed_assist_switch' in self.labels:
+                self.labels['feed_assist_switch'].set_active(self.feed_assist_active)
+
+            # Update feed assist button if it exists
+            if 'feed_assist_btn' in self.labels:
+                btn_ctx = self.labels['feed_assist_btn'].get_style_context()
+                if self.feed_assist_active:
+                    if not btn_ctx.has_class("button_active"):
+                        btn_ctx.add_class("button_active")
+                else:
+                    btn_ctx.remove_class("button_active")
+
+        # Update slot displays (dynamic based on current gate count)
+        num_gates = self.ace_data.get('num_gates', 4)
+        for i in range(num_gates):
             if 'gate_color' in ace:
                 # Redraw spool and color bar
                 if f'color_{i}' in self.slot_widgets:
@@ -1259,10 +1505,22 @@ class Panel(ScreenPanel):
                 if f'colorbar_{i}' in self.slot_widgets:
                     self.slot_widgets[f'colorbar_{i}'].queue_draw()
 
-            # Update material label
+            # Update material label with temperature
             if f'material_{i}' in self.slot_widgets:
                 material = self.ace_data['gate_material'][i] or "Empty"
-                self.slot_widgets[f'material_{i}'].set_markup(f"<b>{material}</b>")
+                temp = self.ace_data['gate_temp'][i] if i < len(self.ace_data['gate_temp']) else 230
+                self.slot_widgets[f'material_{i}'].set_markup(f"<b>{material}</b> • <small>{temp}°C</small>")
+
+            # Update status label
+            if f'status_{i}' in self.slot_widgets:
+                status = self.ace_data['active_gate'][i]
+                status_label = self.slot_widgets[f'status_{i}']
+                status_label.set_markup(f"<small>{status.capitalize()}</small>")
+                # Update CSS class
+                status_ctx = status_label.get_style_context()
+                for state in ['empty', 'ready', 'loading', 'error']:
+                    status_ctx.remove_class(f"ace-gate-status-{state}")
+                status_ctx.add_class(f"ace-gate-status-{status}")
 
             # Update frame styling based on status
             if f'frame_{i}' in self.slot_widgets:
@@ -1290,6 +1548,273 @@ class Panel(ScreenPanel):
         # Update dryer status panel
         if 'dryer_status' in ace:
             self.update_dryer_status_label()
+
+    # === Device Management Methods ===
+
+    def scan_for_devices(self, widget):
+        """Scan for ACE devices"""
+        logging.info("Scanning for ACE devices...")
+        # Clear previous results
+        for child in self.labels['scan_results_box'].get_children():
+            self.labels['scan_results_box'].remove(child)
+
+        # Add "Scanning..." message
+        scanning_label = Gtk.Label(label="Scanning USB ports for ACE devices...")
+        self.labels['scan_results_box'].pack_start(scanning_label, False, False, 5)
+        self.labels['scan_results_box'].show_all()
+
+        # Run ACE_SCAN_DEVICES command
+        self._screen._ws.klippy.gcode_script("ACE_SCAN_DEVICES")
+
+        # Note: Results will be shown in console
+        # In a real implementation, we'd need to capture the command output
+        # For now, show a message to check console
+        GLib.timeout_add_seconds(2, self.show_scan_instructions)
+
+    def show_scan_instructions(self):
+        """Show instructions after scan"""
+        for child in self.labels['scan_results_box'].get_children():
+            self.labels['scan_results_box'].remove(child)
+
+        info_label = Gtk.Label()
+        info_label.set_markup(
+            "<b>Scan Complete!</b>\n\n"
+            "Please check the console output for device scan results.\n\n"
+            "If new devices were found, click 'Apply Configuration' below\n"
+            "to hot-reload the ACE configuration with the new devices."
+        )
+        info_label.set_line_wrap(True)
+        info_label.set_max_width_chars(50)
+
+        self.labels['scan_results_box'].pack_start(info_label, False, False, 10)
+        self.labels['scan_results_box'].show_all()
+
+        # Enable apply button
+        self.labels['scan_apply_btn'].set_sensitive(True)
+
+        return False  # Don't repeat
+
+    def apply_device_scan(self, widget):
+        """Apply device scan results (hot-reload configuration)"""
+        logging.info("Applying device scan configuration...")
+        self._screen._ws.klippy.gcode_script("ACE_SCAN_DEVICES APPLY=1")
+
+        # Show success message
+        for child in self.labels['scan_results_box'].get_children():
+            self.labels['scan_results_box'].remove(child)
+
+        success_label = Gtk.Label()
+        success_label.set_markup(
+            "<b>Configuration Applied!</b>\n\n"
+            "ACE devices have been hot-reloaded.\n"
+            "The UI will update shortly with the new gate count."
+        )
+        success_label.set_line_wrap(True)
+
+        self.labels['scan_results_box'].pack_start(success_label, False, False, 10)
+        self.labels['scan_results_box'].show_all()
+
+        # Disable apply button
+        self.labels['scan_apply_btn'].set_sensitive(False)
+
+        # Go back to main menu after 3 seconds
+        GLib.timeout_add_seconds(3, lambda: self.unload_menu())
+
+    def refresh_device_list(self, widget):
+        """Refresh the device list"""
+        logging.info("Refreshing device list...")
+        # Clear previous list
+        for child in self.labels['device_list_box'].get_children():
+            self.labels['device_list_box'].remove(child)
+
+        # Add "Loading..." message
+        loading_label = Gtk.Label(label="Loading device list...")
+        self.labels['device_list_box'].pack_start(loading_label, False, False, 5)
+        self.labels['device_list_box'].show_all()
+
+        # Run ACE_LIST_DEVICES command
+        self._screen._ws.klippy.gcode_script("ACE_LIST_DEVICES")
+
+        # Show instructions
+        GLib.timeout_add_seconds(1, self.show_device_list_instructions)
+
+    def show_device_list_instructions(self):
+        """Show device list instructions"""
+        for child in self.labels['device_list_box'].get_children():
+            self.labels['device_list_box'].remove(child)
+
+        info_label = Gtk.Label()
+        info_label.set_markup(
+            "<b>Device List</b>\n\n"
+            "Please check the console output for the complete device list.\n\n"
+            "The list shows all configured ACE devices with their:\n"
+            "• Device ID\n"
+            "• Serial port\n"
+            "• Gate offset (which gates this device provides)\n"
+            "• Connection status"
+        )
+        info_label.set_line_wrap(True)
+        info_label.set_max_width_chars(50)
+        info_label.set_halign(Gtk.Align.START)
+
+        self.labels['device_list_box'].pack_start(info_label, False, False, 10)
+        self.labels['device_list_box'].show_all()
+
+        return False
+
+    # === Gate Sync Methods ===
+
+    def show_sync_dialog(self, widget):
+        """Show the sync selected gate dialog"""
+        dialog = self.create_sync_dialog()
+        dialog.show_all()
+
+        response = dialog.run()
+
+        if response == Gtk.ResponseType.OK:
+            # Find which radio button is selected
+            selected_gate = -1
+            for gate_index, radio in self.sync_radio_buttons.items():
+                if radio.get_active():
+                    selected_gate = gate_index
+                    break
+
+            # Apply sync
+            self.apply_sync(selected_gate)
+
+        dialog.destroy()
+
+    def create_sync_dialog(self):
+        """Create dialog for syncing selected gate"""
+        dialog = Gtk.Dialog(
+            title=_("Sync Selected Gate"),
+            transient_for=self._screen,
+            flags=0
+        )
+        dialog.set_default_size(400, 500)
+
+        content = dialog.get_content_area()
+        content.set_spacing(10)
+        content.set_margin_start(15)
+        content.set_margin_end(15)
+        content.set_margin_top(15)
+        content.set_margin_bottom(15)
+
+        # Header label
+        header = Gtk.Label()
+        header.set_markup("<b>Set which gate is currently loaded</b>\n<small>to match the physical state</small>")
+        header.set_line_wrap(True)
+        header.set_halign(Gtk.Align.START)
+        content.pack_start(header, False, False, 10)
+
+        # Scrollable area for gates
+        scroll = self._gtk.ScrolledWindow()
+        scroll.set_min_content_height(300)
+
+        # Radio button group
+        gate_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+
+        # Track radio buttons
+        self.sync_radio_buttons = {}
+        radio_group = None
+
+        # None option (unload all)
+        none_radio = Gtk.RadioButton.new_with_label_from_widget(radio_group, "None (Unloaded)")
+        none_radio.set_name("-1")
+        self.sync_radio_buttons[-1] = none_radio
+        radio_group = none_radio
+        gate_list.pack_start(none_radio, False, False, 5)
+
+        # Separator
+        gate_list.pack_start(Gtk.Separator(), False, False, 5)
+
+        # Gates
+        num_gates = self.ace_data.get('num_gates', 4)
+        current_selected = self.ace_data.get('selected_gate', -1)
+
+        for i in range(num_gates):
+            # Get gate info
+            material = self.ace_data['gate_material'][i] or "Empty"
+            color = self.ace_data['gate_color'][i] or "FFFFFF"
+            temp = self.ace_data['gate_temp'][i] if i < len(self.ace_data['gate_temp']) else 230
+
+            # Create radio button with gate info
+            label_text = f"Gate {i} - {material} ({temp}°C)"
+            gate_radio = Gtk.RadioButton.new_with_label_from_widget(radio_group, label_text)
+            gate_radio.set_name(str(i))
+
+            # Create horizontal box with radio button and color swatch
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+
+            # Color swatch
+            color_draw = Gtk.DrawingArea()
+            color_draw.set_size_request(20, 20)
+            color_draw.connect("draw", self.draw_sync_color_swatch, color)
+
+            box.pack_start(gate_radio, True, True, 0)
+            box.pack_start(color_draw, False, False, 0)
+
+            gate_list.pack_start(box, False, False, 5)
+            self.sync_radio_buttons[i] = gate_radio
+
+            # Pre-select current gate
+            if i == current_selected:
+                gate_radio.set_active(True)
+
+        # If nothing selected, pre-select "None"
+        if current_selected == -1:
+            none_radio.set_active(True)
+
+        scroll.add(gate_list)
+        content.pack_start(scroll, True, True, 0)
+
+        # Buttons
+        dialog.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
+        dialog.add_button(_("Apply"), Gtk.ResponseType.OK)
+
+        return dialog
+
+    def draw_sync_color_swatch(self, widget, cr, color_hex):
+        """Draw a small color swatch for the sync dialog"""
+        width = widget.get_allocated_width()
+        height = widget.get_allocated_height()
+
+        # Parse hex color
+        try:
+            r = int(color_hex[0:2], 16) / 255
+            g = int(color_hex[2:4], 16) / 255
+            b = int(color_hex[4:6], 16) / 255
+        except:
+            r, g, b = 1, 1, 1  # White fallback
+
+        # Draw filled rectangle
+        cr.set_source_rgb(r, g, b)
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+
+        # Draw border
+        cr.set_source_rgb(1, 1, 1)
+        cr.set_line_width(1)
+        cr.rectangle(0, 0, width, height)
+        cr.stroke()
+
+        return False
+
+    def apply_sync(self, gate_index):
+        """Apply the gate sync (update selected gate)"""
+        logging.info(f"Syncing selected gate to: {gate_index}")
+
+        # Execute ACE_SET_SELECTED command
+        self._screen._ws.klippy.gcode_script(f"ACE_SET_SELECTED GATE={gate_index}")
+
+        # Show confirmation
+        if gate_index == -1:
+            msg = "Synced: No gate selected (Unloaded)"
+        else:
+            material = self.ace_data['gate_material'][gate_index] or "Empty"
+            msg = f"Synced to Gate {gate_index} ({material})"
+
+        self._screen.show_popup_message(msg, level=1)
 
     # === Command Methods ===
 
