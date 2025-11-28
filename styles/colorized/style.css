@@ -281,3 +281,95 @@ textview .time {
 .dialog-primary {
      border-bottom-color: @solarized-green;
 }
+
+/* ACE Pro Filament Changer Panel Styles */
+.ace-slot-frame {
+    border: .2em solid @solarized-base01;
+    border-radius: .5em;
+    background-color: @solarized-base02;
+    min-height: 100px;
+}
+
+.ace-slot-selected {
+    border-color: @solarized-cyan;
+    border-width: .3em;
+    background-color: shade(@solarized-base02, 1.2);
+}
+
+.ace-slot-empty {
+    opacity: 0.5;
+}
+
+.ace-slot-ready {
+    border-color: @solarized-green;
+}
+
+.ace-slot-active {
+    border-color: @solarized-orange;
+}
+
+.ace-dryer-running {
+    background-color: @solarized-orange;
+    border-radius: .5em;
+}
+
+.ace-dryer-stopped {
+    background-color: @solarized-base02;
+}
+
+.ace-temp-display {
+    font-size: 1.2em;
+    font-weight: bold;
+}
+
+.ace-status-ready {
+    color: @solarized-green;
+}
+
+.ace-status-busy {
+    color: @solarized-orange;
+}
+
+.ace-color-swatch {
+    border-radius: .3em;
+    border: .1em solid @solarized-base01;
+}
+
+.ace-material-btn {
+    background-color: @solarized-base02;
+    border-radius: .5em;
+    padding: .3em;
+}
+
+.ace-material-btn:hover {
+    background-color: shade(@solarized-base02, 1.3);
+}
+
+.ace-small-label {
+    font-size: 0.8em;
+    color: @solarized-base1;
+}
+
+.ace-path-active {
+    color: @solarized-green;
+}
+
+.ace-path-inactive {
+    color: @solarized-base01;
+}
+
+.ace-gate-btn {
+    background-color: @solarized-base02;
+    border-radius: .3em;
+    padding: .2em;
+    min-height: 2em;
+}
+
+.ace-gate-btn:hover {
+    background-color: shade(@solarized-base02, 1.3);
+}
+
+.ace-material-select-btn {
+    background-color: @solarized-base02;
+    border-radius: .3em;
+}

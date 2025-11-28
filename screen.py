@@ -301,6 +301,9 @@ class KlipperScreen(Gtk.Window):
                 "exclude_object": ["current_object", "objects", "excluded_objects"],
                 "manual_probe": ['is_active'],
                 "screws_tilt_adjust": ['results', 'error'],
+                "ace": ["status", "temp", "dryer_status", "gate_color",
+                        "gate_material", "gate_temp", "active_gate",
+                        "spool_id", "selected_gate", "endless_spool"],
             }
         }
         for extruder in self.printer.get_tools():
@@ -1148,6 +1151,7 @@ class KlipperScreen(Gtk.Window):
             'firmware_retraction',
             'exclude_object',
             'manual_probe',
+            'ace',
             *self.printer.get_tools(),
             *self.printer.get_heaters(),
             *self.printer.get_temp_sensors(),
